@@ -1,0 +1,24 @@
+# Paths and user assume the stock PYNQ image user 'xilinx' (/home/xilinx). If you renamed that
+# user, adjust the paths; and change the image's default password before putting a board online.
+# Reference unit (reconstructed from the deployment notes; paths are examples).
+# On-demand service: NOT enabled at boot. car_audio_assistant.py starts it with
+# `sudo -n systemctl restart board-audio-server.service` when the mic is opened or a
+# TTS reply is played, and stops it when idle (reference-counted).
+[Unit]
+Description=PYNQ-Z1 audio board server (MIC/PLAY over TCP :8800)
+# The integrated camera+motor+audio bitstream is loaded at boot by the team's
+# bitstream-loader unit; board_server attaches to it (--no-download).
+After=pynq-load-hp1-bitstream.service
+Requires=pynq-load-hp1-bitstream.service
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/home/xilinx/audio_assistant
+ExecStart=/opt/python3.6/bin/python3.6 -u /home/xilinx/audio_assistant/board_server_stable.py --no-download --bit /home/xilinx/jupyter_notebooks/ov5640_audio_mecanum_hp1.bit --port 8800
+# board_server exits 255 on signal; SIGKILL stop avoids a lingering process
+# that would block the next on-demand start.
+Restart=no
+KillSignal=SIGKILL
+TimeoutStopSec=5
+SuccessExitStatus=143 255 SIGTERM SIGKILL

@@ -1,0 +1,8 @@
+# Voice assistant (runs on the PYNQ board's Python 3.6, or on a PC)
+numpy
+scipy
+requests
+websocket-client
+# Optional: offline/local ASR experiments (realtime_asr.py, clean_and_asr.py)
+# faster-whisper
+# av

@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+
+# Secrets
+audio_keys.env
+*.env
+!*.env.example
+
+# Vivado outputs / third-party IP fetched at build time
+hardware/build/
+hardware/ip_repo/
+hardware/overlay/
+*.jou
+*.log
+.Xil/
+*.bit
+*.hwh
+
+# Runtime
+logs/
+*.pcm
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

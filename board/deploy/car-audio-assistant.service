@@ -1,0 +1,22 @@
+# Paths and user assume the stock PYNQ image user 'xilinx' (/home/xilinx). If you renamed that
+# user, adjust the paths; and change the image's default password before putting a board online.
+# Reference unit reconstructed from the deployment notes (the on-board copy was not archived);
+# paths are examples. [Unit] ordering lines are generic, not taken from the notes.
+# Resident service: network/cloud only, never touches the DMA itself.
+[Unit]
+Description=Car voice assistant (Aliyun ASR -> DeepSeek -> Aliyun TTS, relay /car/audio)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=xilinx
+WorkingDirectory=/home/xilinx/audio_assistant
+# systemd runs with an ASCII locale; without this the Chinese log lines raise UnicodeEncodeError
+Environment=PYTHONIOENCODING=utf-8
+# audio_keys.env uses `export KEY=VALUE` lines, which EnvironmentFile= cannot parse,
+# so it is sourced through bash instead.
+ExecStart=/bin/bash -lc "set -a; . /home/xilinx/audio_assistant/audio_keys.env; exec /opt/python3.6/bin/python3.6 -u car_audio_assistant.py"
+
+[Install]
+WantedBy=multi-user.target

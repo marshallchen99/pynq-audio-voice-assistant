@@ -1,0 +1,5 @@
+# Paths and user assume the stock PYNQ image user 'xilinx' (/home/xilinx). If you renamed that
+# user, adjust the paths; and change the image's default password before putting a board online.
+# /etc/sudoers.d/audio-board-server  (install with: visudo -f /etc/sudoers.d/audio-board-server)
+# Lets the unprivileged assistant start/stop ONLY the audio board server, without a password.
+xilinx ALL=(root) NOPASSWD: /bin/systemctl start board-audio-server.service, /bin/systemctl stop board-audio-server.service, /bin/systemctl restart board-audio-server.service
