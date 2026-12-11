@@ -1,8 +1,13 @@
 # PYNQ-Z1 Audio Subsystem & Voice Assistant
 
-**Microphone capture and speaker playback in FPGA logic, with AXI DMA drivers and a cloud voice assistant, for a campus robot car**
+[![FPGA](https://img.shields.io/badge/FPGA-Xilinx%20Zynq--7020%20%28PYNQ--Z1%29-0f6d5c?style=flat-square)](docs/hardware_spec.md)
+[![RTL](https://img.shields.io/badge/RTL-Verilog%20%2B%20AXI4--Stream-1d4e89?style=flat-square)](hardware/rtl/)
+[![Verification](https://img.shields.io/badge/Verification-Icarus%20Verilog%20%2B%2014%20Offline%20Tests-2e7d32?style=flat-square)](#verification-performed-for-this-repository)
+[![License: MIT](https://img.shields.io/badge/License-MIT-555555?style=flat-square)](LICENSE)
 
-*Language: English | [中文](README_zh.md)*
+**End-to-end FPGA audio subsystem on Zynq-7020: custom PDM capture/playback Verilog RTL, dual AXI DMA drivers, HP0/HP1 bus-contention root-cause fix, half-duplex TCP audio server, and on-demand cloud voice assistant.**
+
+*Language: English | [中文](README_zh.md)* · [Architecture](#architecture) · [Bus-Contention Case Study](docs/noise_investigation.md) · [Hardware Spec](docs/hardware_spec.md) · [RTL Verification](docs/rtl_verification.md) · [Results](#results) · [How to Run](#how-to-run)
 
 This is the audio subsystem of a four-person hardware course project at Beijing University of
 Technology (Comprehensive Computer Hardware Course Design, 2026). The team built a mecanum-wheel
@@ -155,14 +160,16 @@ A long-form Chinese engineering log of the playback bring-up is kept in
 Audio samples: [before (10 s excerpt)](docs/audio/before_fix_camera_streaming_excerpt10s.wav) ·
 [after](docs/audio/after_hp1_fix_camera_streaming.wav).
 
+![Before vs. after HP1 bus isolation audio diagnostics](docs/figures/I_before_after_audio.png)
+<sub>Measured waveform, averaged power spectral density, and recovery metrics computed directly from the archived board recordings under live camera streaming ([`tools/plot_audio_diagnostics.py`](tools/plot_audio_diagnostics.py)). Moving both audio DMAs to `S_AXI_HP1` restores effective sample rate from 4.04 kHz to 16.58 kHz (4.1×), cuts noise-floor RMS by 74× (13,338 → 181), and eliminates clipping (2.48% → 0.00%).</sub>
+
 ## Verification performed for this repository
 
 | Check | Command | Result |
 |---|---|---|
-| RTL testbenches (Icarus Verilog 13.0) | `bash hardware/sim/run_sim.sh` | `pdm_capture` PASS, `stream_to_pdm` PASS (see [notes](docs/rtl_verification.md)) |
-| Offline DSP tests | `python3 -m pytest -q tests/` | 3 passed |
-| Python syntax | `python3 -m py_compile board/*.py assistant/*.py hardware/hw_fix/*.py tests/*.py` | OK |
-| Shell syntax | `bash -n assistant/run_audio_assistant.sh` | OK |
+| RTL testbenches (Icarus Verilog 13.0) | `make sim` (`bash hardware/sim/run_sim.sh`) | `pdm_capture` PASS, `stream_to_pdm` PASS (see [notes](docs/rtl_verification.md)) |
+| Offline DSP, TCP protocol & artifact tests | `make test` (`python3 -m unittest discover -s tests -v`) | **14 passed** (density words, multi-tone PDM recovery, DC rejection, 23-bit DMA chunking, calibration resampling, TCP `MIC`/`PLAY` half-duplex protocol, archived WAV metric audit, link & constraint checks) |
+| Python & shell syntax | `make lint` | OK (`board/*.py`, `assistant/*.py`, `hardware/hw_fix/*.py`, `tests/*.py`, `tools/plot_audio_diagnostics.py`, shell scripts) |
 | IP fetch script | `bash hardware/scripts/fetch_audio_direct_ip.sh` | fetched `audio_direct_1.1` from Xilinx/PYNQ `v2.7.0`; the HDL of the used path matches the copy the project was built with (ignoring comments) |
 
 **Not re-run here:** Vivado synthesis and bitstream generation (no Vivado on this machine), anything
@@ -220,8 +227,11 @@ BOARD_HOST=<board-ip> python3 record_mic.py test.wav 10
 ### 4. Tests without hardware
 
 ```bash
-bash hardware/sim/run_sim.sh        # needs iverilog
-python3 -m pytest -q tests/
+make verify                          # runs RTL sim + 14 offline tests + syntax lint
+# or individually:
+make sim                             # needs iverilog >= 11
+make test                            # python3 -m unittest discover -s tests -v
+make plots                           # regenerates docs/figures/I_before_after_audio.png
 ```
 
 ## Repository structure
@@ -235,9 +245,11 @@ hardware/
   hw_fix/         HP1 bus-isolation patch, verification script, guide (Chinese)
 board/            DMA drivers, board_server (TCP MIC/PLAY), clock/mic diagnostics, deploy/ (systemd)
 assistant/        Aliyun ASR/TTS clients, DeepSeek client, car voice assistant, PC-side tools
-tests/            offline NumPy tests of the capture/playback DSP
-tools/            gen_tts.ps1 (Windows TTS test-clip generator), draw_figures.py (redraws docs/figures)
-docs/             case study, RTL verification notes, figures, before/after audio, Chinese dev log
+tests/            offline DSP, DMA chunking, TCP protocol, WAV metric & link integrity tests
+tools/            plot_audio_diagnostics.py, draw_figures.py, gen_tts.ps1
+docs/             hardware_spec.md, noise_investigation.md, rtl_verification.md, figures, WAVs, dev log
+Makefile          one-command verify / sim / test / lint / plots targets
+pyproject.toml    package metadata and test configuration
 ```
 
 ## My role and authorship

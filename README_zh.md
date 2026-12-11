@@ -1,8 +1,13 @@
 # PYNQ-Z1 音频子系统与车载语音助手
 
-**用 FPGA 逻辑做麦克风采集和喇叭播放，配合 AXI DMA 驱动和云端语音助手，用在校园代跑小车上**
+[![FPGA](https://img.shields.io/badge/FPGA-Xilinx%20Zynq--7020%20%28PYNQ--Z1%29-0f6d5c?style=flat-square)](docs/hardware_spec.md)
+[![RTL](https://img.shields.io/badge/RTL-Verilog%20%2B%20AXI4--Stream-1d4e89?style=flat-square)](hardware/rtl/)
+[![Verification](https://img.shields.io/badge/Verification-Icarus%20Verilog%20%2B%2014%20Offline%20Tests-2e7d32?style=flat-square)](#为本仓库补充的验证)
+[![License: MIT](https://img.shields.io/badge/License-MIT-555555?style=flat-square)](LICENSE)
 
-*语言：[English](README.md) | 中文*
+**Zynq-7020 端到端 FPGA 音频子系统：自研 PDM 采集/播放 Verilog RTL、双 AXI DMA 驱动、HP0/HP1 总线争用根因修复、半双工 TCP 音频服务与按需部署的云端语音助手。**
+
+*语言：[English](README.md) | 中文* · [硬件规格与协议](docs/hardware_spec.md) · [总线争用排查案例](docs/noise_investigation.md) · [RTL 验证说明](docs/rtl_verification.md)
 
 本仓库来自北京工业大学《计算机硬件类综合性课程设计》（2026）的四人小组项目。小组在 Xilinx **PYNQ-Z1**（Zynq-7020）上做了一台麦克纳姆轮小车，功能包括摄像头图传、自动循迹、经公网中继的网页遥控和车载语音助手。
 **仓库里只有陈润田负责的音频子系统（从硬件到应用全部包括）**，具体有：PDM 麦克风采集和 PWM/PDM 播放的 Verilog、带两套 AXI DMA 的 Vivado Block Design、Python DMA 驱动、板端 TCP 音频服务、用 systemd 部署的语音助手（阿里云流式 ASR → DeepSeek 大模型 → 阿里云 TTS），以及音频并入组员摄像头工程后出现的总线争用问题的排查过程。
@@ -143,19 +148,26 @@ BOARD_HOST=<板子IP> python3 record_mic.py test.wav 10          # PC 端工具�
 ### 4. 不需要硬件的测试
 
 ```bash
-bash hardware/sim/run_sim.sh
-python3 -m pytest -q tests/
+make verify                          # 一键运行 RTL 仿真 + 14 项离线测试 + 语法检查
+# 或单独运行：
+make sim                             # Icarus Verilog 仿真
+make test                            # python3 -m unittest discover -s tests -v
+make plots                           # 根据归档 WAV 重绘修复前后对比图
 ```
+
+![HP1 总线隔离前后录音对比诊断图](docs/figures/I_before_after_audio.png)
 
 ## 目录结构
 
 ```
-hardware/  rtl/（为本项目编写的 RTL）  sim/（自检 testbench）  constraints/  scripts/（BD 生成、IP 获取）  hw_fix/（HP1 分流补丁与指南）
-board/     DMA 驱动、board_server（TCP MIC/PLAY）、时钟和麦克风诊断、deploy/（systemd）
-assistant/ 阿里云 ASR/TTS、DeepSeek 客户端、车载语音助手、PC 端工具
-tests/     采集和播放 DSP 的离线测试
-tools/     gen_tts.ps1、draw_figures.py（重新绘制 docs/figures 中的图）
-docs/      案例分析、RTL 验证说明、图、修复前后音频、中文开发日志
+hardware/      rtl/（自研 RTL）  sim/（自检 testbench）  constraints/  scripts/  hw_fix/（HP1 分流补丁与指南）
+board/         DMA 驱动、board_server（TCP MIC/PLAY）、时钟和麦克风诊断、deploy/（systemd）
+assistant/     阿里云 ASR/TTS、DeepSeek 客户端、车载语音助手、PC 端工具
+tests/         离线 DSP、DMA 分块、TCP 协议、归档音频指标与链接完整性测试（14 项）
+tools/         plot_audio_diagnostics.py、draw_figures.py、gen_tts.ps1
+docs/          hardware_spec.md、noise_investigation.md、rtl_verification.md、架构图、WAV 样音、中文开发日志
+Makefile       一键运行 verify / sim / test / lint / plots
+pyproject.toml 包元数据与测试配置
 ```
 
 ## 我的角色与作者说明

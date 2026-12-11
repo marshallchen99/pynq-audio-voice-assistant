@@ -73,6 +73,8 @@ Two things were done:
 The recorded sample rate is `board_server`'s decimated output rate, so a value of about 16.58 kHz
 means the capture word rate is back at its camera-off level.
 
+![Before vs. after HP1 bus isolation audio diagnostics](figures/I_before_after_audio.png)
+
 ## A second, separate problem: board reboot loop with a resident audio server
 
 After the fix, `board_server` (which holds both audio DMAs) was deployed as a **resident** systemd

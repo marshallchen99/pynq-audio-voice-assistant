@@ -1,0 +1,26 @@
+[project]
+name = "pynq-audio-voice-assistant"
+version = "1.0.0"
+description = "PYNQ-Z1 FPGA audio subsystem (PDM capture/playback RTL, AXI DMA drivers, TCP audio server, and cloud voice assistant)"
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.8"
+authors = [{ name = "Runtian Chen" }]
+dependencies = [
+    "numpy",
+]
+
+[project.optional-dependencies]
+assistant = [
+    "numpy",
+    "scipy",
+    "requests",
+    "websocket-client",
+]
+dev = [
+    "matplotlib",
+    "pytest",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
