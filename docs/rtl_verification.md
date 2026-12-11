@@ -21,6 +21,9 @@ words=12 bits_captured=191 word_period=400 cycles (4000 ns @100 MHz)
 PASS: stream_to_pdm (bit-exact MSB-first output, tready pacing, clean stop on tlast)
 ```
 
+![Simulated RTL timing diagrams](figures/J_rtl_waveforms.png)
+<sub>Timing diagrams extracted directly from Icarus Verilog 13.0 VCD traces via [`tools/plot_rtl_waveforms.py`](../tools/plot_rtl_waveforms.py). Top: `pdm_capture.v` back-pressure stall (`tready = 0`) demonstrating drop-old-keep-new semantics. Bottom: `stream_to_pdm.v` exact 4.0 µs/word `tready` pacing and clean `audio_shutdown` deassertion after `tlast`.</sub>
+
 ## `stream_to_pdm.v` (playback)
 
 * Every 16-bit word comes out on `pwm_audio_o` MSB-first, one bit per `CYCLES_PER_PULSE` = 25

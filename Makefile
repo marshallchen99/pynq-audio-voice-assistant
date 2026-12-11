@@ -17,10 +17,11 @@ test:
 	$(PYTHON) -m unittest discover -s tests -v
 
 lint:
-	$(PYTHON) -m py_compile board/*.py assistant/*.py hardware/hw_fix/*.py tests/*.py tools/plot_audio_diagnostics.py
+	$(PYTHON) -m py_compile board/*.py assistant/*.py hardware/hw_fix/*.py tests/*.py tools/plot_audio_diagnostics.py tools/plot_rtl_waveforms.py
 	bash -n assistant/run_audio_assistant.sh hardware/sim/run_sim.sh hardware/scripts/fetch_audio_direct_ip.sh
 
 plots:
 	$(PYTHON) tools/plot_audio_diagnostics.py
+	$(PYTHON) tools/plot_rtl_waveforms.py
 
 verify: sim test lint

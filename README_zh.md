@@ -164,7 +164,7 @@ hardware/      rtl/（自研 RTL）  sim/（自检 testbench）  constraints/  s
 board/         DMA 驱动、board_server（TCP MIC/PLAY）、时钟和麦克风诊断、deploy/（systemd）
 assistant/     阿里云 ASR/TTS、DeepSeek 客户端、车载语音助手、PC 端工具
 tests/         离线 DSP、DMA 分块、TCP 协议、归档音频指标与链接完整性测试（14 项）
-tools/         plot_audio_diagnostics.py、draw_figures.py、gen_tts.ps1
+tools/         plot_audio_diagnostics.py、plot_rtl_waveforms.py、draw_figures.py、gen_tts.ps1
 docs/          hardware_spec.md、noise_investigation.md、rtl_verification.md、架构图、WAV 样音、中文开发日志
 Makefile       一键运行 verify / sim / test / lint / plots
 pyproject.toml 包元数据与测试配置

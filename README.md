@@ -89,6 +89,9 @@ Only the audio blocks are included here.
 |---|---|
 | ![pdm_capture](docs/figures/B_pdmcap.png) | ![stream_to_pdm](docs/figures/C_play.png) |
 
+![Simulated RTL timing diagrams](docs/figures/J_rtl_waveforms.png)
+<sub>Simulated RTL timing diagrams extracted from Icarus Verilog 13.0 VCD traces ([`tools/plot_rtl_waveforms.py`](tools/plot_rtl_waveforms.py)): (a) `pdm_capture.v` drop-old-keep-new back-pressure handling; (b) `stream_to_pdm.v` exact 4.0 µs/word AXI4-Stream pacing and clean amplifier shutdown on `tlast`.</sub>
+
 ### Software
 
 - [`board/audio_dma_driver.py`](board/audio_dma_driver.py) has two classes. `AudioDMA` handles
@@ -246,7 +249,7 @@ hardware/
 board/            DMA drivers, board_server (TCP MIC/PLAY), clock/mic diagnostics, deploy/ (systemd)
 assistant/        Aliyun ASR/TTS clients, DeepSeek client, car voice assistant, PC-side tools
 tests/            offline DSP, DMA chunking, TCP protocol, WAV metric & link integrity tests
-tools/            plot_audio_diagnostics.py, draw_figures.py, gen_tts.ps1
+tools/            plot_audio_diagnostics.py, plot_rtl_waveforms.py, draw_figures.py, gen_tts.ps1
 docs/             hardware_spec.md, noise_investigation.md, rtl_verification.md, figures, WAVs, dev log
 Makefile          one-command verify / sim / test / lint / plots targets
 pyproject.toml    package metadata and test configuration
