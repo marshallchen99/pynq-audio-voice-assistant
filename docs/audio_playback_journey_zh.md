@@ -1,6 +1,6 @@
 # PYNQ-Z1 播放预录中文语音 - 完整工程实战记录
 
-> **说明（整理进作品集时添加）**：这是开发过程中的原始中文工程日志，保留原貌，仅去掉了板子 IP 等内部信息。文中提到的 `scripts/run_vivado_dma.ps1`、`upload_*.py`、`check_remote_driver.py` 等本地辅助脚本未收录进本仓库（含内网地址/默认口令）；`gen_tts.ps1` 见 `tools/gen_tts.ps1`，其余文件在本仓库中的位置见根目录 README。文中“156 kHz 实测帧率”是早期版本的结果；MM2S `wait()` 修正后，校准值为约 250 kHz（见 README）。
+> **说明**：这是早期播放调试日志，整理时移除了板子 IP 等内部信息，校正了部分单位和推断。文中 `scripts/run_vivado_dma.ps1`、`upload_*.py`、`check_remote_driver.py`、示例 notebook 等未收录；`gen_tts.ps1` 见 `tools/gen_tts.ps1`。当前复现入口见[中文 README](../README_zh.md)。日志中播放帧率的 kHz 表示千字/秒，按 MM2S 调用耗时估算。早期约 156，最终版本约 250。
 
 
 **目标**: 在 PYNQ-Z1 板上播放 PC 用 Windows TTS (Huihui 中文女声) 生成的 WAV 文件
@@ -122,8 +122,7 @@ def play(samples):
 
 ### 根因 (双重)
 
-1. **CPU 比硬件慢 18 倍**: PdmSer 固定 4 μs/字 (250 kHz), Python `mmio.write()`
-   实测每次 ~70 μs. CPU 永远跟不上, FIFO 持续漏空.
+1. **持续供数跟不上**：PdmSer 稳态消耗 4 μs/字，下面的 Python 循环测速折合约 70 μs/字，包含多次 `mmio.write()`。
 2. **FSM 启动就退出**: `pdm_rxtx.vhd` 的 FSM 在 `TxFifoEmpty=1` 时立即从
    `sWrite` 跳回 `sIdle`, `PdmSer.en` 反复 toggle, 输出胡乱 PWM.
 
@@ -141,15 +140,12 @@ def play(samples):
 [play] wrote 20959/256000 in 1.50s, 实测 PIO 14.0 kHz, 超时被强制停止
 ```
 
-每次 MMIO 写 ≈ 70 μs, 这是 Zynq AXI4-Lite PS-PL 桥的物理上限,
-软件层面**根本没救**. 唯一出路: **加 DMA**.
+这次测速反映了 Python 循环的有效吞吐，不能据此推断 AXI4-Lite 桥的物理上限。项目改用 DMA 持续供数。
 
 ### 验证音频通路 (短 burst)
 
 写一个 480 字 1 kHz 测试音, 一次性塞进 FIFO 让硬件干净播完 (~1.92 ms),
-30 次连续 burst 模拟节奏 beep. 听到清晰的"嗒"声证明:
-**时钟、AXI、FIFO、PdmSer、RC LPF、JP3、3.5 mm 输出全部通路正常**.
-确认问题就是 IP 缺 DMA 通道.
+30 次连续 burst 模拟节奏 beep。能听到清晰的“嗒”声，说明短时输出可用，下一步检查持续供数。
 
 **经验**: 当一条路被证明走不通, 先用最简单的"通路验证"实验隔离问题, 再决定方向.
 
@@ -194,12 +190,11 @@ assign s_axis_tready = (~en) | ser_done;
 
 意思:
 - **闲置时** (`en=0`) `tready=1` → DMA 一启动立刻就能塞第一帧
-- **播放中** (`en=1`) `tready=ser_done` → 每 4 μs 接受 1 帧, 严格按 PdmSer 节拍
+- **播放中** (`en=1`) `tready=ser_done` → 输入连续有效时，稳态每 4 μs 接受 1 帧。
 
-上游 AXIS FIFO 自然反压, DMA 也自然限速. **不会再漏空**.
+上游 AXIS FIFO 缓冲 DMA 突发，不能保证任何负载下都不断流。
 
-`tlast` 跟最后一帧一起拉高, `last_seen` 寄存, 等当前帧串完 (`ser_done`)
-拉低 `en` 干净停止.
+`tlast` 跟最后一帧一起拉高，`last_seen` 寄存。后续[仿真](rtl_verification.md)显示，若没有下一字，`en` 在最后一位开始后一个系统时钟就拉低。
 
 PdmSer 逻辑直接内联进来 (改 `ps_` 前缀避免符号冲突), 用 `parameter CYCLES_PER_PULSE`
 控制分频, 方便后续调试.
@@ -288,17 +283,18 @@ connect_bd_intf_net [get_bd_intf_pins axis_subset_0/M_AXIS] \
 
 ### 现象
 
-DMA 播放干净, 但所有声音被拉长 **1.6058 倍**:
+DMA 播放干净，但传输耗时约为按字数估算时长的 **1.61 倍**：
 
 ```
 原 WAV 时长:  7.38 s
 DMA wall time: 12.14 s
+按 1,890,048 字、250,000 字/秒估算: 7.56 s
 比例: 12.14 / 7.56 = 1.6058
 ```
 
 声音清晰但完全听不懂.
 
-### 不深究的根因
+### 当时的猜测（未验证）
 
 stream_to_pdm 设计成每 25 sys cycle (100 MHz) 一拍, 16 拍消化 1 字 = 250 kHz.
 但实测 156 kHz. 12.14 s / 1.89M frame = **6.4 μs/字**, 而不是设计的 4 μs.
@@ -323,8 +319,7 @@ def calibrate(self, n_words=200_000):
     self.hw_frame_rate_hz = n_words / wall   # 实测帧率
 ```
 
-跑一段已知大小的 packed PDM (200k 字 ≈ 0.8 秒, 听到轻微嗡声),
-用 wall time 反推出真实硬件帧率.
+跑一段已知大小的 packed PDM（20 万字在 25 万字/秒时约 0.8 秒），用 wall time 估算有效吞吐。
 
 ```python
 def play_pcm16(self, pcm_bytes, sample_rate):
@@ -349,14 +344,13 @@ def play_pcm16(self, pcm_bytes, sample_rate):
 ✓ 播放完成
   实测硬件帧率: 156.3 kHz
   原 WAV 时长:  7.38 s
-  实际 wall:    8.5 s (含 ~0.8 s 校准 burst)
+  实际 wall:    8.5 s (含校准 burst)
 ```
 
-播放时长跟 WAV 完全一致, **但听到的还是错的**...
+扣除上面记录的 1.280 秒校准时间，播放耗时已接近原 WAV 时长，**但听到的还是错的**...
 → 见下一节.
 
-**经验**: 硬件实测值跟纸面计算差几十个百分点是常态. 重要的是参数化 + 校准,
-不是死磕"为什么不准". 软件能补偿就补偿, 留 ILA 的工作给真有节拍要求的场合.
+**经验**：校准能补偿部分速度偏差。要区分软件开销、DMA 等待和真实串行器节拍，还需独立的时序测量。
 
 ---
 
@@ -391,7 +385,7 @@ DMA + 校准都对, 但听到的不是"测试结果", 而是 **xian/nai/su/chun/
 **Windows PowerShell 5 在没有 BOM 时按系统活动代码页 (CN 系统是 CP936/GBK)
 读 .ps1 文件**, 而我的源文件是 UTF-8. 12 字节被 GBK 拼成了 6 字, TTS 念这 6 字.
 
-### 修复 (终极防御: ASCII-only 源码)
+### 修复：用 ASCII 码点常量构造朗读文本
 
 ```powershell
 # 测=U+6D4B 试=U+8BD5 结=U+7ED3 果=U+679C
@@ -405,8 +399,7 @@ $sentence = $word + ', ' + $word + ', ' + $word
 $synth.Speak($sentence)
 ```
 
-源码完全 ASCII, 无论保存为 UTF-8 / UTF-16 / GBK / latin-1, 字符在内存里
-都是正确的 Unicode 码点, **不可能误读**.
+构造朗读文本的表达式只含 ASCII，避免了本次 UTF-8 与 GBK 的误读。脚本注释仍含中文。
 
 实测: 重新生成的 WAV 从 230 KB 降到 169 KB (4 个汉字 < 6 个汉字的 TTS 时长),
 板上播出**清晰可辨的"测试结果"** × 3 遍.
@@ -414,7 +407,7 @@ $synth.Speak($sentence)
 **经验**:
 - Windows PowerShell 5.x 处理中文是雷区. 优先用 PowerShell 7+ (默认 UTF-8),
   或者写 ASCII-only 脚本.
-- 多语言字符遇到"奇怪的乱码"时, 先想编码层. 算 hex 再用其它编码解一遍, 90% 命中.
+- 多语言字符遇到乱码时，可以先检查字节序列和解码方式。
 - 终极防御: 源码不写非 ASCII 字符, 用码点常量构造.
 
 ---
@@ -429,7 +422,7 @@ $synth.Speak($sentence)
 | `scripts/create_audio_dma.tcl` | Vivado BD 脚本: PS7+HP0+DMA+AXIS FIFO+subset+stream_to_pdm |
 | `scripts/run_vivado_dma.ps1` | Vivado batch 综合 + bitstream |
 | `pynq_app/audio_dma_driver.py` | `AudioDMA` 类: `play_packed`, `calibrate`, `play_pcm16` |
-| `scripts/gen_tts.ps1` | 用 Unicode 码点生成 "测试结果" WAV (ASCII-only 源) |
+| `scripts/gen_tts.ps1` | 用 Unicode 码点生成 "测试结果" WAV |
 | `scripts/upload_full.py` | 板子重装后的全量上传 |
 | `scripts/upload_dma.py` | 增量上传 .bit + .hwh + driver + notebook |
 | `scripts/check_remote_driver.py` | 验证服务器端文件版本 |
@@ -472,14 +465,13 @@ overlay/audio_dma.bit (板上)
 ### 1. 信号比解释更准确
 
 之前一直纠结"PdmSer 是不是 250 kHz", 看 Verilog 算理论值. 后来直接测 wall time
-反推, 立刻拿到真实值 156 kHz. 软件层面别死磕硬件实际细节, 校准 + 补偿是更
+反推, 得到早期吞吐估计 156 千字/秒. 软件层面别死磕硬件实际细节, 校准 + 补偿是更
 可维护的方案.
 
 ### 2. 通路验证 = 用最小子集排除底层故障
 
 PIO 60 秒噪音时, 我没有继续优化 PIO, 而是写了个 480 字的短 burst (能塞进 FIFO 一次播完),
-听到清晰"嗒"声立即知道**音频物理通路完好**, 问题就是 CPU 喂数据慢. 这一步省了
-几小时 RTL 调试时间.
+听到清晰“嗒”声后，优先排查持续供数速度。
 
 ### 3. AXI Stream 在 BD 里永远用 intf_net
 
@@ -492,10 +484,9 @@ PIO 60 秒噪音时, 我没有继续优化 PIO, 而是写了个 480 字的短 bu
 会自动 instantiation. 想绕开就别让 BD 写出已知 VLNV (改 IP name) 或者从
 `ip_dict` 取地址.
 
-### 5. 硬件 IP 不接 DMA 就是性能死刑
+### 5. 按供数需求选择传输方式
 
-任何 250 kHz 以上消耗率的硬件接口, 不接 DMA 都白搭. PIO 即使在 100 MHz 系统
-也只有 ~14 kHz 实际有效写入率 (Zynq AXI4-Lite PS-PL bridge 物理上限).
+本项目 Python PIO 路径实测约 1.4 万字/秒，优化后约 3 万字/秒，仍达不到 25 万字/秒的需求。
 
 ### 6. PowerShell 5 + 中文 = 跨编码雷区
 
@@ -504,12 +495,11 @@ PIO 60 秒噪音时, 我没有继续优化 PIO, 而是写了个 480 字的短 bu
 
 ### 7. 校准比硬件参数更可靠
 
-实际帧率 156 kHz vs 理论 250 kHz 差了 37%. 与其找原因不如做 calibrate(),
-让软件适应硬件. 类似的还有时钟漂移、温度系数等, 校准能解决 90% 的"参数不准"问题.
+早期测得的吞吐与理论值相差约 37%。`calibrate()` 让软件按实测吞吐调整输出字数。
 
 ---
 
-## 最终验证步骤 (复现指南)
+## 当时的验证步骤（依赖原工程，当前仓库请用根目录 README）
 
 ### 一次性准备
 
@@ -544,4 +534,4 @@ python scripts\upload_full.py
 ---
 
 **总结一句话**: 从"我以为 PYNQ 能直接 PIO 播音频"到"必须 DMA + 软件校准 +
-ASCII-only PowerShell 脚本", 中间踩了 7 个坑. 每个坑都让架构更稳健.
+PowerShell 码点构造字符串", 中间踩了 7 个坑. 每个坑都让架构更稳健.

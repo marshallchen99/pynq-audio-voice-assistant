@@ -1,7 +1,7 @@
 `timescale 1ns / 1ps
 // ============================================================================
 // tb_pdm_capture.v -- self-checking testbench for rtl/pdm_capture.v
-// (added while preparing this portfolio repo; runs on Icarus Verilog)
+// (runs standalone on Icarus Verilog without Vivado)
 //
 //  Test 1: continuous stream, tready=1. A known pseudo-random PDM bit stream is
 //          driven on pdm_data (changing on the falling edge of an asynchronous
@@ -90,7 +90,8 @@ module tb_pdm_capture;
         end
     end
 
-    integer t_bp, j, held_idx;
+    integer j, held_idx;
+    reg [15:0] held;
     initial begin
         repeat (10) @(posedge clk);
         rst_n = 1'b1;
@@ -101,11 +102,13 @@ module tb_pdm_capture;
 
         // ---- Test 1: 32 words with tready = 1 ----
         wait (got == 32);
+        // Include the final word's second beat before reporting the count.
+        @(posedge clk); @(negedge clk);
+        if (dups != 32) $fatal(1, "Expected 32 duplicate beats in the deployed RTL, got %0d", dups);
         $display("Test 1: %0d distinct words checked, %0d mismatches, %0d duplicate beats", got, errors, dups);
-        if (dups > 0) $display("  NOTE: known behaviour - each word is handed to the DMA twice when tready=1 (see header)");
 
         // ---- Test 2: back-pressure for ~4 word periods ----
-        @(posedge clk); tready <= 1'b0; in_bp = 1'b1;
+        tready = 1'b0; in_bp = 1'b1;
         repeat (4 * 16 * 32) @(posedge clk);
         if (tvalid !== 1'b1) begin errors = errors + 1; $display("  tvalid should be held high while stalled"); end
         // the held word must be a recent one (older words overwritten), not the
@@ -116,21 +119,22 @@ module tb_pdm_capture;
             for (b = 0; b < 16; b = b + 1) exp_w = {exp_w[14:0], bits[j*16 + b]};
             if (exp_w == tdata && held_idx < 0) held_idx = j;
         end
-        if (held_idx < got + 3) begin
-            errors = errors + 1; $display("  held word index %0d, expected >= %0d (newest word)", held_idx, got + 3);
-        end else $display("Test 2: stalled 4 word periods; held word is #%0d (older words %0d..%0d dropped)", held_idx, got, held_idx - 1);
-        @(posedge clk); tready <= 1'b1;
-        // exactly one (the newest) word must be delivered on release, then the stream continues
-        @(posedge clk); @(posedge clk);
-        t_bp = 0;
-        repeat (20) begin @(posedge clk); if (tvalid) t_bp = t_bp + 1; end
-        if (t_bp != 0) begin errors = errors + 1; $display("  tvalid did not drop after the held word was taken"); end
-        $display("Test 2: back-pressure hold/release behaved as expected");
+        if (held_idx != got + 3) $fatal(1, "Expected newest word #%0d, got #%0d", got + 3, held_idx);
+        held = tdata;
+        @(negedge clk); tready = 1'b1;
+        // One distinct word, two handshakes. This is a regression check,
+        // not a claim of AXIS compliance: data changed during the stall.
+        repeat (2) begin
+            @(posedge clk);
+            if (tvalid !== 1'b1 || tdata !== held) $fatal(1, "Missing or wrong release beat");
+        end
+        repeat (20) begin @(posedge clk); if (tvalid !== 1'b0) $fatal(1, "Extra release beat"); end
+        $display("Test 2: word #%0d accepted twice on release; words %0d..%0d dropped", held_idx, got, held_idx - 1);
 
         if (errors == 0) $display("PASS: pdm_capture (%0d words checked, MSB-first packing, drop-old-keep-new)", got);
-        else             $display("FAIL: pdm_capture, %0d errors", errors);
+        else             $fatal(1, "FAIL: pdm_capture, %0d errors", errors);
         $finish;
     end
 
-    initial begin #2_000_000; $display("FAIL: timeout"); $finish; end
+    initial begin #2_000_000; $fatal(1, "FAIL: timeout"); end
 endmodule

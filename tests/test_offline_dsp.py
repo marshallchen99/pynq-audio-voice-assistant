@@ -159,17 +159,5 @@ class TestOfflineDSP(unittest.TestCase):
         self.assertEqual([t[0] for t in mock_dma.sendchannel.transfers], [50_000])
 
 
-def test_density_words_have_exact_popcount():
-    TestOfflineDSP().test_density_words_have_exact_popcount()
-
-
-def test_pcm_to_packed_is_monotonic():
-    TestOfflineDSP().test_pcm_to_packed_is_monotonic()
-
-
-def test_capture_chain_recovers_1khz_tone():
-    TestOfflineDSP().test_capture_chain_recovers_1khz_tone()
-
-
 if __name__ == "__main__":
     unittest.main(verbosity=2)

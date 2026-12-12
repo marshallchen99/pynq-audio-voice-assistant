@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate publication-grade RTL timing diagrams from real Icarus Verilog VCD traces.
+"""Generate RTL timing diagrams from Icarus Verilog VCD traces.
 
 Compiles and runs lightweight VCD-enabled copies of the self-checking testbenches
 against the exact RTL modules under `hardware/rtl/` (`pdm_capture.v` and `stream_to_pdm.v`),
@@ -13,7 +13,6 @@ import tempfile
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-import numpy as np
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -40,7 +39,9 @@ def run_tb_with_vcd(tb_src: Path, rtl_src: Path, vcd_path: Path, tmp_dir: Path, 
 
 
 def parse_vcd(vcd_path: Path, wanted_names: set):
-    """Minimal pure-Python VCD parser returning {signal_name: [(time_ps, value_str), ...]}."""
+    """Read Icarus transitions and the simulation end time (ps)."""
+    if not re.search(r"\$timescale\s+1\s*ps\s+\$end", vcd_path.read_text()):
+        raise ValueError("Expected a 1 ps VCD timescale")
     id_to_names = {}
     scope_stack = []
     events = {n: [] for n in wanted_names}
@@ -84,7 +85,10 @@ def parse_vcd(vcd_path: Path, wanted_names: set):
                         val, sym = parts
                         for name in id_to_names.get(sym, ()):
                             events[name].append((cur_t, val))
-    return events
+    missing = [name for name, changes in events.items() if not changes]
+    if missing:
+        raise ValueError(f"Missing VCD data: {missing}")
+    return events, cur_t / 1e6
 
 
 def plot_digital_panel(ax, signals, t_start_us, t_end_us, title, color_map):
@@ -102,7 +106,7 @@ def plot_digital_panel(ax, signals, t_start_us, t_end_us, title, color_map):
         col = color_map.get(label, "#1f4e78")
 
         # Build step series clipped to [t0_ps, t1_ps]
-        last_val = "0"
+        last_val = "x"
         pts_t = [t_start_us]
         pts_v = []
         for t_ps, val in evs:
@@ -120,6 +124,8 @@ def plot_digital_panel(ax, signals, t_start_us, t_end_us, title, color_map):
         pts_v.append(last_val)
 
         if not is_bus:
+            if any(v not in ("0", "1") for v in pts_v):
+                raise ValueError(f"Unknown state for {label} in the selected interval")
             y_vals = [y_base + (0.82 if v == "1" else 0.0) for v in pts_v]
             ax.step(pts_t, y_vals, where="post", color=col, linewidth=1.35)
             ax.fill_between(pts_t, y_base, y_vals, step="post", color=col, alpha=0.12)
@@ -137,7 +143,7 @@ def plot_digital_panel(ax, signals, t_start_us, t_end_us, title, color_map):
                         hx = pts_v[k]
                     ax.text(
                         (xa + xb) / 2, y_base + 0.41, hx,
-                        ha="center", va="center", fontsize=6.9, fontweight="bold",
+                        ha="center", va="center", fontsize=8.5, fontweight="bold",
                         color="#1d2d44", family="monospace",
                     )
 
@@ -174,17 +180,26 @@ def main():
             "tb_stream_to_pdm.tlast",
             "tb_stream_to_pdm.amp_en",
             "tb_stream_to_pdm.pwm",
-            "tb_stream_to_pdm.tdata",
+            "tb_stream_to_pdm.dut.holding",
+            "tb_stream_to_pdm.dut.ser_done",
         }
-        ev_cap = parse_vcd(vcd_cap, cap_sigs)
-        ev_play = parse_vcd(vcd_play, play_sigs)
+        ev_cap, cap_end = parse_vcd(vcd_cap, cap_sigs)
+        ev_play, play_end = parse_vcd(vcd_play, play_sigs)
 
-    # Locate the backpressure window in tb_pdm_capture (where tready drops to 0)
-    bp_start_us = 160.0
-    for t_ps, v in ev_cap["tb_pdm_capture.tready"]:
-        if v == "0" and t_ps > 50_000_000:
-            bp_start_us = t_ps / 1e6
-            break
+    # Use the observed stall edges, serializer pulses and actual trace endpoints.
+    ready = ev_cap["tb_pdm_capture.tready"]
+    start, stop = next((a, b) for (a, v), (b, w) in zip(ready, ready[1:])
+                       if v == "0" and w == "1")
+    bp_start_us, bp_end_us = start / 1e6, stop / 1e6
+    held = next(v for t, v in reversed(ev_cap["tb_pdm_capture.tdata"]) if t <= stop)
+    rises = [t for t, v in ev_cap["tb_pdm_capture.pdm_clk"] if v == "1"]
+    pdm_mhz = 1e6 / (rises[1] - rises[0])
+    done = [t for t, v in ev_play["tb_stream_to_pdm.dut.ser_done"] if v == "1"]
+    period_us = (done[-1] - done[-2]) / 1e6
+    amp_off = max(t for t, v in ev_play["tb_stream_to_pdm.amp_en"] if v == "0")
+    tail_ns = (amp_off - done[-1]) / 1e3
+    print(f"Capture stall: {bp_start_us:.3f}–{bp_end_us:.3f} µs; "
+          f"last ser_done: {done[-1]/1e6:.3f} µs; amp off: {amp_off/1e6:.3f} µs")
 
     plt.rcParams.update({
         "font.family": "sans-serif",
@@ -195,7 +210,7 @@ def main():
     fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(12.0, 7.2), dpi=300)
 
     cmap_cap = {
-        "pdm_clk (3.18 MHz)": "#2b6cb0",
+        "pdm_clk": "#2b6cb0",
         "pdm_data (async)": "#4a5568",
         "m_axis_tvalid": "#1b7a68",
         "m_axis_tready": "#c0392b",
@@ -204,23 +219,18 @@ def main():
     plot_digital_panel(
         ax1,
         [
-            ("pdm_clk (3.18 MHz)", ev_cap["tb_pdm_capture.pdm_clk"], False),
+            ("pdm_clk", ev_cap["tb_pdm_capture.pdm_clk"], False),
             ("pdm_data (async)", ev_cap["tb_pdm_capture.pdm_data"], False),
             ("m_axis_tvalid", ev_cap["tb_pdm_capture.tvalid"], False),
             ("m_axis_tready", ev_cap["tb_pdm_capture.tready"], False),
             ("m_axis_tdata[15:0]", ev_cap["tb_pdm_capture.tdata"], True),
         ],
         bp_start_us - 4.0,
-        bp_start_us + 23.0,
-        "(a) pdm_capture.v — Async PDM Packing & Back-Pressure (Drop-Old-Keep-New When tready = 0)",
+        cap_end,
+        f"(a) Capture · {pdm_mhz:.3f} MHz stimulus · TREADY low for {bp_end_us-bp_start_us:.3f} µs (shaded) · 0x{int(held, 2):04X} at release",
         cmap_cap,
     )
-    ax1.axvspan(bp_start_us, bp_start_us + 20.48, color="#fdecea", alpha=0.55, zorder=0)
-    ax1.text(
-        bp_start_us + 10.2, 6.95,
-        "Back-pressure stall (tready=0): older frames overwritten, newest word held until release",
-        ha="center", va="bottom", fontsize=8.3, color="#8b1e1e", fontweight="bold",
-    )
+    ax1.axvspan(bp_start_us, bp_end_us, color="#fdecea", alpha=0.8, zorder=0)
 
     cmap_play = {
         "s_axis_tvalid": "#2b6cb0",
@@ -228,7 +238,8 @@ def main():
         "s_axis_tlast": "#c0392b",
         "audio_shutdown": "#d97706",
         "pwm_audio_o": "#1f2937",
-        "s_axis_tdata[15:0]": "#6c4aa6",
+        "holding[15:0]": "#6c4aa6",
+        "ser_done": "#1b7a68",
     }
     plot_digital_panel(
         ax2,
@@ -236,18 +247,19 @@ def main():
             ("s_axis_tvalid", ev_play["tb_stream_to_pdm.tvalid"], False),
             ("s_axis_tready", ev_play["tb_stream_to_pdm.tready"], False),
             ("s_axis_tlast", ev_play["tb_stream_to_pdm.tlast"], False),
+            ("ser_done", ev_play["tb_stream_to_pdm.dut.ser_done"], False),
             ("audio_shutdown", ev_play["tb_stream_to_pdm.amp_en"], False),
             ("pwm_audio_o", ev_play["tb_stream_to_pdm.pwm"], False),
-            ("s_axis_tdata[15:0]", ev_play["tb_stream_to_pdm.tdata"], True),
+            ("holding[15:0]", ev_play["tb_stream_to_pdm.dut.holding"], True),
         ],
-        0.0,
-        50.0,
-        "(b) stream_to_pdm.v — AXI4-Stream Pacing (tready = ~en | ser_done, 4.0 µs/word @ 100 MHz) & Clean Stop on tlast",
+        done[-5] / 1e6 - 0.5,
+        play_end,
+        f"(b) Playback · {period_us:.2f} µs steady word interval · amplifier off {tail_ns:g} ns after final ser_done rises",
         cmap_play,
     )
 
     fig.suptitle(
-        "Simulated RTL Timing Diagrams (Extracted from Icarus Verilog 13.0 VCD Traces)",
+        "PYNQ-Z1 audio RTL · Icarus Verilog simulation traces",
         fontsize=12.4, fontweight="bold", y=0.988,
     )
     fig.tight_layout(rect=[0, 0, 1, 0.96])

@@ -1,21 +1,18 @@
 `timescale 1ns / 1ps
 // ============================================================================
 // tb_stream_to_pdm.v -- self-checking testbench for rtl/stream_to_pdm.v
-// (added while preparing this portfolio repo; runs on Icarus Verilog)
+// (runs standalone on Icarus Verilog without Vivado)
 //
 //  Drives N 16-bit words through the AXI4-Stream slave (tvalid always high,
 //  tlast on the final word) and checks:
-//   1. the serial PWM output reproduces every word MSB-first, one bit per
-//      CYCLES_PER_PULSE system clocks;
+//   1. sample the serial PWM output MSB-first at the middle of each full slot;
 //   2. in steady state a new word is accepted exactly every 16*CYCLES_PER_PULSE
 //      clocks (back-pressure via tready = ~en | ser_done);
-//   3. audio_shutdown (amplifier enable) is high while playing and drops after
-//      the tlast word has been shifted out.
+//   3. audio_shutdown (amplifier enable) drops one clock into the last bit.
 //
 //  Observed and documented (not changed in RTL): the very last bit of a
-//  transfer (LSB of the tlast word) is only driven for a few clocks, because
-//  en drops on the ser_done pulse that coincides with that bit starting. The
-//  check therefore covers the first N*16-1 bits; see docs/rtl_verification.md.
+//  transfer has only one clock with the amplifier enabled. Check it separately
+//  at ser_done; the PWM pin itself may hold the last value after shutdown.
 // ============================================================================
 module tb_stream_to_pdm;
     localparam integer CPP = 25;           // CYCLES_PER_PULSE used on the board
@@ -74,20 +71,23 @@ module tb_stream_to_pdm;
 
     integer w, gap;
     reg [15:0] got_w;
-    reg amp_seen = 1'b0;
-    always @(posedge clk) if (amp_en) amp_seen <= 1'b1;
-
     initial begin
         repeat (10) @(posedge clk);
+        @(negedge clk);
         rst_n = 1'b1;
         wait (idx == N);
-        wait (amp_en == 1'b0);
+        @(posedge dut.ser_done);
+        @(negedge clk);
+        if (amp_en !== 1'b1 || pwm !== words[N-1][0]) $fatal(1, "Final LSB not presented with amp enabled");
+        @(negedge clk);
+        if (amp_en !== 1'b0) $fatal(1, "Expected amp disable one clock into final LSB");
         repeat (100) @(posedge clk);
 
-        // 1. bit-exact serial output
-        for (w = 0; w < N; w = w + 1) begin
+        // 1. Full slots only; never substitute an expected bit into the observation.
+        if (nbits != N*16-1 || cap[N*16-1 - 16*(N-1) -: 15] !== words[N-1][15:1])
+            $fatal(1, "Wrong slot count or final word prefix");
+        for (w = 0; w < N-1; w = w + 1) begin
             got_w = cap[N*16-1 - 16*w -: 16];
-            if (w == N - 1) begin got_w[0] = words[w][0]; end   // final bit is truncated (see header)
             if (got_w !== words[w]) begin
                 errors = errors + 1;
                 $display("  word %0d: serial out %h, expected %h", w, got_w, words[w]);
@@ -101,15 +101,12 @@ module tb_stream_to_pdm;
                 $display("  handshake gap %0d -> %0d = %0d cycles (expected %0d)", w-1, w, gap, 16 * CPP);
             end
         end
-        // 3. amplifier enable
-        if (!amp_seen) begin errors = errors + 1; $display("  audio_shutdown never asserted"); end
-
         $display("words=%0d bits_captured=%0d word_period=%0d cycles (%0d ns @100 MHz)",
                  N, nbits, hs_time[N-1] - hs_time[N-2], 10 * (hs_time[N-1] - hs_time[N-2]));
-        if (errors == 0) $display("PASS: stream_to_pdm (bit-exact MSB-first output, tready pacing, clean stop on tlast)");
-        else             $display("FAIL: stream_to_pdm, %0d errors", errors);
+        if (errors == 0) $display("PASS: stream_to_pdm (MSB-first, steady pacing, amp enabled for one clock of final LSB)");
+        else             $fatal(1, "FAIL: stream_to_pdm, %0d errors", errors);
         $finish;
     end
 
-    initial begin #3_000_000; $display("FAIL: timeout"); $finish; end
+    initial begin #3_000_000; $fatal(1, "FAIL: timeout"); end
 endmodule

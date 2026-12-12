@@ -7,7 +7,7 @@ help:
 	@echo "  make sim     - Run self-checking Icarus Verilog RTL testbenches"
 	@echo "  make test    - Run offline DSP, TCP protocol, audio evidence, and integrity tests"
 	@echo "  make lint    - Syntax-check all Python and shell scripts"
-	@echo "  make plots   - Regenerate before/after audio diagnostic plot from archived WAVs"
+	@echo "  make plots   - Regenerate all diagrams, WAV diagnostics and RTL traces"
 	@echo "  make verify  - Run sim + test + lint"
 
 sim:
@@ -17,10 +17,11 @@ test:
 	$(PYTHON) -m unittest discover -s tests -v
 
 lint:
-	$(PYTHON) -m py_compile board/*.py assistant/*.py hardware/hw_fix/*.py tests/*.py tools/plot_audio_diagnostics.py tools/plot_rtl_waveforms.py
-	bash -n assistant/run_audio_assistant.sh hardware/sim/run_sim.sh hardware/scripts/fetch_audio_direct_ip.sh
+	$(PYTHON) -m py_compile board/*.py assistant/*.py hardware/hw_fix/*.py tests/*.py tools/*.py
+	@for file in assistant/*.sh hardware/sim/*.sh hardware/scripts/*.sh; do bash -n "$$file" || exit 1; done
 
 plots:
+	$(PYTHON) tools/draw_figures.py
 	$(PYTHON) tools/plot_audio_diagnostics.py
 	$(PYTHON) tools/plot_rtl_waveforms.py
 

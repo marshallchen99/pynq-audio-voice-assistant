@@ -1,9 +1,9 @@
 # RTL verification notes
 
 During development the RTL was validated on the board: DMA playback of speech, microphone
-capture into ASR, and the rate self-check in `board/clock_check.py`. While preparing this repository,
-two **self-checking Icarus Verilog testbenches** were added for the two custom RTL modules (written for this project). They
-run without Vivado:
+capture into ASR, and the rate self-check in `board/clock_check.py`. For offline regression
+testing without Vivado, two **self-checking Icarus Verilog testbenches** cover both custom
+RTL modules:
 
 ```bash
 bash hardware/sim/run_sim.sh          # needs iverilog >= 11 (tested with Icarus Verilog 13.0)
@@ -12,64 +12,60 @@ bash hardware/sim/run_sim.sh          # needs iverilog >= 11 (tested with Icarus
 Output from the run recorded for this repository:
 
 ```
-Test 1: 32 distinct words checked, 0 mismatches, 31 duplicate beats
-  NOTE: known behaviour - each word is handed to the DMA twice when tready=1 (see header)
-Test 2: stalled 4 word periods; held word is #35 (older words 32..34 dropped)
-Test 2: back-pressure hold/release behaved as expected
+Test 1: 32 distinct words checked, 0 mismatches, 32 duplicate beats
+Test 2: word #35 accepted twice on release; words 32..34 dropped
 PASS: pdm_capture (32 words checked, MSB-first packing, drop-old-keep-new)
 words=12 bits_captured=191 word_period=400 cycles (4000 ns @100 MHz)
-PASS: stream_to_pdm (bit-exact MSB-first output, tready pacing, clean stop on tlast)
+PASS: stream_to_pdm (MSB-first, steady pacing, amp enabled for one clock of final LSB)
 ```
 
 ![Simulated RTL timing diagrams](figures/J_rtl_waveforms.png)
-<sub>Timing diagrams extracted directly from Icarus Verilog 13.0 VCD traces via [`tools/plot_rtl_waveforms.py`](../tools/plot_rtl_waveforms.py). Top: `pdm_capture.v` back-pressure stall (`tready = 0`) demonstrating drop-old-keep-new semantics. Bottom: `stream_to_pdm.v` exact 4.0 µs/word `tready` pacing and clean `audio_shutdown` deassertion after `tlast`.</sub>
+<sub>Run `make plots` to regenerate these VCD traces with [the plotting script](../tools/plot_rtl_waveforms.py). The capture stimulus uses a 314 ns period (≈3.185 MHz), deliberately different from the nominal board clock. The playback plot shows the final part of the transfer; `holding` is the latched word, not the input bus.</sub>
+
+PASS here means the two modules reproduce the deployed behavior for these inputs, including
+the limitations below. These simulations do not model the FIFO, DMA, HP ports or camera.
 
 ## `stream_to_pdm.v` (playback)
 
-* Every 16-bit word comes out on `pwm_audio_o` MSB-first, one bit per `CYCLES_PER_PULSE` = 25
-  clocks.
-* In steady state a new AXIS word is accepted exactly every 400 clocks = 4 µs, which is 250 k
-  words/s. This matches the ≈ 250 kHz frame rate that `AudioDMA.calibrate()` measured on the board
-  for the final design.
-* Observed detail: the last bit of a transfer (LSB of the `tlast` word) is driven for only a few
-  clocks, because `en` drops on the `ser_done` pulse at the moment that bit starts. At 250 k
-  words/s this is a sub-microsecond truncation at the very end of a clip and is inaudible. The
-  testbench documents it and excludes that single bit from the comparison.
+* With continuous input, steady-state handshakes are 400 clocks apart (4 µs at 100 MHz,
+  250 k words/s). The test excludes the startup interval. The board's `AudioDMA.calibrate()`
+  times an MM2S transfer, not the individual serializer handshakes.
+* Of the 192 bits in 12 words, 191 are checked at the middle of 25-clock slots, MSB-first.
+  The bench checks the final LSB separately: `ser_done` rises as this bit begins, and with
+  no new word offered, `audio_shutdown` (active-high amplifier enable) falls one clock later.
+  The amplifier is enabled for 10 ns of that slot instead of 250 ns. The PWM pin can retain
+  the bit value after shutdown. The simulation cannot establish audibility.
 
 ## `pdm_capture.v` (microphone)
 
-* The sequence of distinct AXIS words matches the input PDM bit stream packed 16 bits per word,
-  MSB-first, with nothing lost or reordered. The PDM clock is asynchronous and the data changes on
+* With `tready` high, the first 32 distinct AXIS words match the input PDM bit stream packed
+  16 bits per word, MSB-first. The PDM clock is asynchronous and the data changes on
   its falling edge, like a real MEMS microphone.
-* Back-pressure: when `tready` is held low for 4 word periods, the core keeps only the **newest**
-  word (the design intent is "drop old, keep new") and resumes cleanly.
+* During a 20.480 µs stall, `tdata` changes while `tvalid` remains high and `tready` is low.
+  **This violates the AXI4-Stream requirement to hold the payload stable until acceptance.**
+  Words 32–34 are overwritten and word 35 is accepted twice on release. The bench checks
+  these two beats and the next 20 quiet clocks, not long-term recovery.
 * **Finding: every word is transferred twice.** `m_axis_tvalid` is a registered copy of
   `frame_pend`, so it deasserts one clock after the handshake. With `tready` held high, the same
-  word is accepted again on the next clock. This roughly matches the board. With `sel_direct = 0`
+  word is accepted again on the next clock. With `sel_direct = 0`
   (the AXI path used in this design, `pdm_des.vhd` with `C_PDM_FREQ_MHZ = 3`), the audio_direct IP's
   PDM clock is 100 MHz / 32 = 3.125 MHz, so one word per 16 bits is ≈ 195 k words/s (one word every
-  ≈ 5.1 µs). With duplication, the expected rate is ≈ 390 k words/s. The measured rate was ≈ 398 k words/s,
-  a difference of about 2 % that was not investigated. (The IP's other path, `PdmDes.v`, which this
-  design does not use, runs at 2 MHz.) The software never assumed a fixed rate. `board_server` measures the
-  word rate at startup and sizes its box-filter decimation (`d1 × d2`) from it, so audio quality was
-  unaffected. The only costs are 2× DMA traffic for capture and a duplicated sample (a zero-order
-  hold) before decimation.
-* A one-line change was checked **in simulation only**:
-  `m_axis_tvalid <= frame_pend & ~(m_axis_tvalid & m_axis_tready);`. It removes the duplicate beats
-  (0 duplicates, and both tests still pass). It is **not** applied to `rtl/pdm_capture.v`, so the
-  repository still matches the bitstream that was deployed and measured.
+  ≈ 5.1 µs). With duplication, the nominal rate is 390,625 beats/s. The historical driver
+  estimate was ≈398,000 returned words/s. The ≈2% difference remains unresolved; the
+  software count is not a direct measurement of individual AXIS transfers. Startup
+  decimation adapts to that count but cannot reconstruct dropped words or establish audio quality.
 
 ## Offline software tests
 
-`tests/test_offline_dsp.py` stubs the `pynq` package and checks the NumPy parts of the board-side
-driver:
-
-* density words have the exact popcount;
-* the PCM→PDM mapping is monotonic;
-* a 1 kHz tone, sigma-delta modulated at 3.125 MHz and packed like `pdm_capture`, comes back at
-  1 kHz (within 20 Hz) through the same popcount → DC-tracking → box-filter chain as
-  `board_server.mic_loop()`.
+`tests/test_offline_dsp.py` stubs `pynq` and checks density mapping, DMA chunking and
+calibration with a mock DMA. Separate synthetic 440 Hz, 1 kHz and 2.5 kHz tones exercise the
+popcount table and two box filters. The model subtracts a whole-array mean, not the server's
+running DC estimate, and omits duplicate beats, chunk boundaries and stalls.
+`tests/test_protocol_and_artifacts.py` feeds the real startup estimator simulated buffer
+timings (398,040 and 8,080 words/s), checks the `RATE` replies over socket pairs, and checks
+playback framing, WAV statistics, pin names and local links. It does not run a live microphone
+or cloud session.
 
 ```bash
-python3 -m pytest -q tests/        # 3 passed
+make test        # 14 unittest cases
 ```

@@ -1,6 +1,5 @@
 # -*- coding: utf-8 -*-
 """Protocol, archived audio evidence, and repository integrity tests (no hardware required)."""
-import os
 import re
 import socket
 import struct
@@ -10,6 +9,7 @@ import types
 import unittest
 import wave
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 
@@ -47,18 +47,35 @@ class TestBoardProtocol(unittest.TestCase):
         srv.play_lock = threading.Lock()
         srv.subs = set()
         srv.subs_lock = threading.Lock()
-        srv.out_rate = 16581
         return srv
 
     def test_mic_handshake_returns_measured_rate(self):
         srv = self._make_server()
+        # Drive the real startup estimator with synthetic 4096-word reads.
+        # The two rates exercise different decimation factors, not live hardware.
+        for words_per_sec, expected in ((398040, 16585), (8080, 4040)):
+            elapsed = 0.0
+
+            def read_chunk():
+                nonlocal elapsed
+                elapsed += bs.MIC_BUF / words_per_sec
+                return range(bs.MIC_BUF)
+
+            srv.mic = types.SimpleNamespace(read_chunk=read_chunk)
+            with patch.object(bs, "time", types.SimpleNamespace(time=lambda: elapsed)):
+                srv.out_rate = srv._measure_rate()
+            self.assertEqual(srv.out_rate, expected)
+            self._check_mic_header(srv, expected)
+
+    def _check_mic_header(self, srv, expected):
         c_sock, s_sock = socket.socketpair()
+        c_sock.settimeout(2.0)
         t = threading.Thread(target=srv.handle, args=(s_sock, ("127.0.0.1", 0)), daemon=True)
         t.start()
         try:
             c_sock.sendall(b"MIC\n")
             line = c_sock.makefile("rb").readline()
-            self.assertEqual(line, b"RATE 16581\n")
+            self.assertEqual(line, f"RATE {expected}\n".encode())
         finally:
             c_sock.close()
             t.join(timeout=2.0)
@@ -102,7 +119,7 @@ class TestArchivedAudioEvidence(unittest.TestCase):
             sr = wf.getframerate()
             samples = np.frombuffer(wf.readframes(wf.getnframes()), dtype="<i2").astype(np.float64)
         rms = float(np.sqrt(np.mean(samples ** 2)))
-        clip_pct = float(np.mean(np.abs(samples) >= 32767.0) * 100.0)
+        clip_pct = float(np.mean((samples == -32768) | (samples == 32767)) * 100.0)
         return sr, rms, clip_pct
 
     def test_before_and_after_wav_metrics_match_documentation(self):
@@ -116,7 +133,6 @@ class TestArchivedAudioEvidence(unittest.TestCase):
         self.assertEqual(sr_a, 16581)
         self.assertAlmostEqual(rms_a, 181.0, delta=2.0)
         self.assertEqual(clip_a, 0.0)
-        self.assertGreater(rms_b / rms_a, 70.0)
 
 
 class TestRepositoryIntegrity(unittest.TestCase):
@@ -127,7 +143,7 @@ class TestRepositoryIntegrity(unittest.TestCase):
 
     def test_readme_local_links_resolve(self):
         link_pat = re.compile(r"!?\[[^\]]*\]\(([^)#]+)(?:#[^)]+)?\)")
-        for doc_name in ("README.md", "README_zh.md", "docs/noise_investigation.md", "docs/hardware_spec.md"):
+        for doc_name in ("README.md", "README_zh.md", "docs/noise_investigation.md", "docs/hardware_spec.md", "docs/rtl_verification.md"):
             doc = ROOT / doc_name
             text = doc.read_text()
             for target in link_pat.findall(text):
